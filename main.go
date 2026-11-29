@@ -252,7 +252,7 @@ func downloadLog(logURL string, cInp chan<- *CTEntry) {
 
 		var entCount int64 = 1000
 
-		for index := startIdx; index < sth.TreeSize; index += entCount {
+		for index := startIdx; index < sth.TreeSize; {
 			stopIdx := index + entCount - 1
 			if stopIdx >= sth.TreeSize {
 				stopIdx = sth.TreeSize - 1
@@ -262,9 +262,14 @@ func downloadLog(logURL string, cInp chan<- *CTEntry) {
 				fmt.Fprintf(os.Stderr, "[-] Failed to download entries for %s: index %d -> %s\n", logURL, index, err)
 				return
 			}
+			if len(entries.Entries) == 0 {
+				fmt.Fprintf(os.Stderr, "[-] Failed to download entries for %s: index %d -> empty response\n", logURL, index)
+				return
+			}
 			for _, ent := range entries.Entries {
 				cInp <- &ent
 			}
+			index += int64(len(entries.Entries))
 		}
 
 		// Move our index to the end of the last tree
