@@ -215,9 +215,20 @@ RetryDownload:
 		if len(trimmedData) > 100 {
 			trimmedData = trimmedData[:100] + "..."
 		}
-		err = fmt.Errorf("decode error: %w (%s)", err, trimmedData)
+		return entries, fmt.Errorf("decode error: %w (%s)", err, trimmedData)
 	}
-	return entries, err
+
+	// A log that lags its tree head can answer a valid range with no entries
+	if len(entries.Entries) == 0 {
+		if retries < MaxDownloadRetries {
+			retries++
+			fmt.Fprintf(os.Stderr, "[*] Sleeping for %d seconds (%s) due to empty response at index %d\n", *optPollTime, logURL, startIdx)
+			time.Sleep(time.Duration(*optPollTime) * time.Second)
+			goto RetryDownload
+		}
+		return entries, errors.New("empty response")
+	}
+	return entries, nil
 }
 
 func downloadLog(logURL string, cInp chan<- *CTEntry) {
@@ -238,37 +249,36 @@ func downloadLog(logURL string, cInp chan<- *CTEntry) {
 			return
 		}
 
-		var startIdx int64 = 0
-
 		if iteration == 0 {
-			startIdx = sth.TreeSize - int64(*optTailCount)
-			if startIdx < 0 {
-				startIdx = 0
+			curIdx = sth.TreeSize - int64(*optTailCount)
+			if curIdx < 0 {
+				curIdx = 0
 			}
-			curIdx = startIdx
-		} else {
-			startIdx = curIdx
 		}
 
 		var entCount int64 = 1000
 
-		for index := startIdx; index < sth.TreeSize; index += entCount {
-			stopIdx := index + entCount - 1
+		// Advance only by entries received so a smaller tree head never rewinds the index
+		for curIdx < sth.TreeSize {
+			stopIdx := curIdx + entCount - 1
 			if stopIdx >= sth.TreeSize {
 				stopIdx = sth.TreeSize - 1
 			}
-			entries, err := downloadEntries(logURL, index, stopIdx)
+			entries, err := downloadEntries(logURL, curIdx, stopIdx)
 			if err != nil {
-				fmt.Fprintf(os.Stderr, "[-] Failed to download entries for %s: index %d -> %s\n", logURL, index, err)
+				fmt.Fprintf(os.Stderr, "[-] Failed to download entries for %s: index %d -> %s\n", logURL, curIdx, err)
 				return
+			}
+			// Drop entries past the requested end
+			if limit := stopIdx - curIdx + 1; int64(len(entries.Entries)) > limit {
+				entries.Entries = entries.Entries[:limit]
 			}
 			for _, ent := range entries.Entries {
 				cInp <- &ent
 			}
+			curIdx += int64(len(entries.Entries))
 		}
 
-		// Move our index to the end of the last tree
-		curIdx = sth.TreeSize
 		iteration++
 
 		// Break after one loop unless we are in follow mode
