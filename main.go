@@ -215,9 +215,20 @@ RetryDownload:
 		if len(trimmedData) > 100 {
 			trimmedData = trimmedData[:100] + "..."
 		}
-		err = fmt.Errorf("decode error: %w (%s)", err, trimmedData)
+		return entries, fmt.Errorf("decode error: %w (%s)", err, trimmedData)
 	}
-	return entries, err
+
+	// A log that lags its tree head can answer a valid range with no entries
+	if len(entries.Entries) == 0 {
+		if retries < MaxDownloadRetries {
+			retries++
+			fmt.Fprintf(os.Stderr, "[*] Sleeping for %d seconds (%s) due to empty response at index %d\n", *optPollTime, logURL, startIdx)
+			time.Sleep(time.Duration(*optPollTime) * time.Second)
+			goto RetryDownload
+		}
+		return entries, errors.New("empty response")
+	}
+	return entries, nil
 }
 
 func downloadLog(logURL string, cInp chan<- *CTEntry) {
@@ -260,10 +271,6 @@ func downloadLog(logURL string, cInp chan<- *CTEntry) {
 			entries, err := downloadEntries(logURL, index, stopIdx)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "[-] Failed to download entries for %s: index %d -> %s\n", logURL, index, err)
-				return
-			}
-			if len(entries.Entries) == 0 {
-				fmt.Fprintf(os.Stderr, "[-] Failed to download entries for %s: index %d -> empty response\n", logURL, index)
 				return
 			}
 			for _, ent := range entries.Entries {
